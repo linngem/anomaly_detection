@@ -3,197 +3,458 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>File Upload and Anomaly Detection</title>
+    <title>WardTime — Anomaly Monitor</title>
     <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}" type="image/x-icon">
     <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
     <script src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js" defer></script>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
 </head>
 
-<body> 
-    <div id="app" x-data="appData">
-        <h1>File Upload and Anomaly Detection</h1>
+<body x-data="wardtime()" x-init="init()">
 
-        <!-- File Upload Section -->
-        <div class="section">
-            <input type="file" id="fileInput" x-ref="file" @change="uploadFile">
-        </div>
-
-        <!-- Columns Selection Section -->
-        <div class="section" x-show="columns.length > 0">
-            <h3>Select Columns for Anomaly Detection:</h3>
-            <div>
-                <template x-for="(column, index) in columns" :key="index">
-                    <label>
-                        <input type="checkbox" x-model="selectedColumns" :value="column"> <span x-text="column"></span>
-                    </label>
-                </template>
+    <!-- Header -->
+    <header class="header">
+        <div class="header-inner">
+            <div class="logo">
+                <span class="logo-icon">⏱</span>
+                <span class="logo-text">WardTime</span>
+                <span class="logo-sub">Anomaly Monitor</span>
+            </div>
+            <div class="header-status" x-show="result">
+                <span class="status-badge" :class="healthClass" x-text="healthLabel"></span>
             </div>
         </div>
+    </header>
 
-        <!-- Contamination Input Section -->
-        <div class="section">
-            <h3>Contamination Parameter:</h3>
-            <input type="number" x-model="contamination" min="0" max="1" step="0.01" placeholder="Enter contamination (e.g., 0.05)">
-            <p>Contamination represents the proportion of anomalies in the dataset (e.g., 0.05 = 5%).</p>
-        </div>
+    <!-- Main layout -->
+    <main class="layout">
 
-        <!-- Anomaly Detection Button -->
-        <div class="section">
-            <button @click="detectAnomalies">Detect Anomalies</button>
-        </div>
+        <!-- ─── LEFT PANEL ─────────────────────────────── -->
+        <aside class="sidebar">
 
-        <!-- Results Section -->
-        <div class="section" x-show="result">
-            <h3>Statistics:</h3>
-            <pre x-text="JSON.stringify(result?.stats.summary || {}, null, 2)"></pre>
-        </div>
-
-        <div class="section" x-show="result">
-            <h3>Anomaly Percentage:</h3>
-            <p x-text="result?.anomaly_percentage ? `${result.anomaly_percentage.toFixed(2)}%` : '0%'"></p>
-        </div>
-        
-        <div class="section" x-show="result">
-            <h3>Anomalies:</h3>
-            <main>
-                <pre x-text="result?.anomalies?.length ? result.anomalies : 'No anomalies detected'"></pre>
-            </main>
-        </div>
-
-        <!-- Id Selection Section -->
-        <div class="section" x-show="columns.length > 0">
-            <h3>Select the Variable for Plotting:</h3>
-            <select x-model="xAxis">
-                <option value="" disabled>Select a column</option>
-                <template x-for="(column, index) in columns" :key="index">
-                    <option :value="column" x-text="column"></option>
-                </template>
-            </select>
-        </div>
-
-        <!-- Plot Button -->
-        <div class="section" x-show="result">
-            <button @click="renderPlot">Render Plot</button>
-        </div>
-
-        <!-- Plot Section -->
-        <div class="section" x-show="plotData">
-            <h3>Anomaly Plot:</h3>
-            <div id="plot">
-                <!-- Plot image will be displayed here -->
-                <img :src="'data:image/png;base64,' + plotData" alt="Anomaly Plot">
+            <div class="card">
+                <div class="card-title">1 · Upload data</div>
+                <label class="file-drop" :class="{ 'file-drop--active': fileLoaded }">
+                    <input type="file" accept=".csv" @change="onFileChange" style="display:none" x-ref="fileInput">
+                    <span x-show="!fileLoaded">
+                        <span class="drop-icon">📂</span><br>
+                        Click to select a CSV file
+                    </span>
+                    <span x-show="fileLoaded">
+                        <span class="drop-icon">✅</span><br>
+                        <span x-text="fileName" class="file-name"></span>
+                    </span>
+                </label>
+                <p class="hint" x-show="loadError" x-text="loadError" style="color:var(--red)"></p>
             </div>
-        </div>
 
-        <script>
-            function appData() {
-                return {
-                    columns: [], // List of columns fetched from the file
-                    selectedColumns: [], // User-selected columns for anomaly detection
-                    contamination: 0.05, // Default contamination value
-                    result: null, // Holds the result from anomaly detection
-                    xAxis: '', // Holds the selected column for the X-axis
-                    plotData: null, // Holds the plot data (Base64)
-        
-                    // Handle file upload
-                    uploadFile() {
-                        const formData = new FormData();
-                        formData.append('file', this.$refs.file.files[0]);
-        
-                        fetch('/get_columns', {
-                            method: 'POST',
-                            body: formData,
-                        })
-                        .then(response => response.json())
-                        .then(data => {
-                            this.columns = data.columns;
-                        })
-                        .catch(error => {
-                            alert('Error uploading file: ' + (error.message || 'Unknown error'));
-                        });
+            <div class="card" x-show="allColumns.length > 0">
+                <div class="card-title">2 · Configure</div>
+
+                <label class="field-label">ID / Ward column <span class="opt">(optional)</span></label>
+                <select x-model="idColumn" class="select">
+                    <option value="">— none —</option>
+                    <template x-for="col in allColumns" :key="col">
+                        <option :value="col" x-text="col"></option>
+                    </template>
+                </select>
+
+                <label class="field-label" style="margin-top:12px">Metric columns to analyse</label>
+                <div class="checkbox-list">
+                    <template x-for="col in numericColumns" :key="col">
+                        <label class="checkbox-row">
+                            <input type="checkbox" :value="col" x-model="selectedColumns">
+                            <span x-text="col"></span>
+                        </label>
+                    </template>
+                </div>
+                <p class="hint" x-show="numericColumns.length === 0">No numeric columns found.</p>
+
+                <label class="field-label" style="margin-top:14px">
+                    Contamination
+                    <span class="opt" x-text="`(${(contamination*100).toFixed(0)}% expected anomalies)`"></span>
+                </label>
+                <div class="slider-row">
+                    <input type="range" min="0.01" max="0.5" step="0.01"
+                           x-model.number="contamination" class="slider">
+                    <span class="slider-val" x-text="contamination.toFixed(2)"></span>
+                </div>
+            </div>
+
+            <div class="card" x-show="allColumns.length > 0">
+                <div class="card-title">3 · Run</div>
+                <button class="btn-primary" @click="detectAnomalies" :disabled="loading || selectedColumns.length === 0">
+                    <span x-show="!loading">Detect Anomalies</span>
+                    <span x-show="loading">Analysing…</span>
+                </button>
+                <p class="hint" x-show="selectedColumns.length === 0">Select at least one metric column.</p>
+                <p class="hint" x-show="analysisError" x-text="analysisError" style="color:var(--red)"></p>
+            </div>
+
+        </aside>
+
+        <!-- ─── MAIN CONTENT ───────────────────────────── -->
+        <section class="content">
+
+            <!-- Empty state -->
+            <div class="empty-state" x-show="!result && !loading">
+                <div class="empty-icon">🏥</div>
+                <h2>Welcome to WardTime</h2>
+                <p>Upload a CSV file with ward metrics, select the columns to monitor,<br>
+                   and run the Isolation Forest analysis to surface anomalies.</p>
+            </div>
+
+            <!-- Loading -->
+            <div class="empty-state" x-show="loading">
+                <div class="empty-icon spin">⚙️</div>
+                <h2>Analysing…</h2>
+                <p>Running Isolation Forest on your data.</p>
+            </div>
+
+            <!-- Results -->
+            <div x-show="result && !loading">
+
+                <!-- Summary cards -->
+                <div class="kpi-row">
+                    <div class="kpi-card">
+                        <div class="kpi-value" x-text="result?.total ?? '—'"></div>
+                        <div class="kpi-label">Wards Monitored</div>
+                    </div>
+                    <div class="kpi-card kpi-card--danger">
+                        <div class="kpi-value" x-text="result?.anomaly_count ?? '—'"></div>
+                        <div class="kpi-label">Anomalies Detected</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-value" x-text="result ? result.anomaly_percentage.toFixed(1) + '%' : '—'"></div>
+                        <div class="kpi-label">Anomaly Rate</div>
+                    </div>
+                    <div class="kpi-card kpi-card--good">
+                        <div class="kpi-value" x-text="result ? (100 - result.anomaly_percentage).toFixed(1) + '%' : '—'"></div>
+                        <div class="kpi-label">Normal Rate</div>
+                    </div>
+                </div>
+
+                <!-- Chart tabs -->
+                <div class="card" x-show="result">
+                    <div class="card-title">Anomaly Score Distribution</div>
+                    <div class="chart-tab-bar">
+                        <button class="chart-tab" :class="{ active: chartTab === 'score' }"
+                                @click="chartTab = 'score'; renderScoreChart()">Score</button>
+                        <button class="chart-tab" :class="{ active: chartTab === 'scatter' }"
+                                @click="chartTab = 'scatter'; renderScatterChart()"
+                                x-show="result?.columns?.length >= 2">Scatter</button>
+                        <button class="chart-tab" :class="{ active: chartTab === 'bar' }"
+                                @click="chartTab = 'bar'; renderBarChart()">Per Ward</button>
+                    </div>
+                    <div id="chart-area" style="min-height:320px"></div>
+                </div>
+
+                <!-- Metric stats table -->
+                <div class="card" x-show="result?.stats">
+                    <div class="card-title">Metric Statistics</div>
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Metric</th>
+                                <th>Min</th>
+                                <th>Max</th>
+                                <th>Mean</th>
+                                <th>Std Dev</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <template x-for="[col, s] in Object.entries(result?.stats ?? {})" :key="col">
+                                <tr>
+                                    <td class="col-name" x-text="col"></td>
+                                    <td x-text="s.min"></td>
+                                    <td x-text="s.max"></td>
+                                    <td x-text="s.mean"></td>
+                                    <td x-text="s.std"></td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Ward records table -->
+                <div class="card">
+                    <div class="card-title">
+                        Ward Records
+                        <span class="table-filter">
+                            <label>
+                                <input type="checkbox" x-model="showOnlyAnomalies">
+                                Show anomalies only
+                            </label>
+                        </span>
+                    </div>
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>#</th>
+                                    <template x-for="col in displayColumns" :key="col">
+                                        <th x-text="col" @click="sortBy(col)" style="cursor:pointer">
+                                        </th>
+                                    </template>
+                                    <th>Score</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <template x-for="(row, i) in filteredRecords" :key="i">
+                                    <tr :class="row._anomaly === -1 ? 'row-anomaly' : 'row-normal'">
+                                        <td x-text="i + 1" class="row-num"></td>
+                                        <template x-for="col in displayColumns" :key="col">
+                                            <td x-text="formatCell(row[col])"></td>
+                                        </template>
+                                        <td x-text="row._score !== undefined ? row._score.toFixed(4) : '—'"></td>
+                                        <td>
+                                            <span class="badge"
+                                                  :class="row._anomaly === -1 ? 'badge--danger' : 'badge--ok'"
+                                                  x-text="row._anomaly === -1 ? 'Anomaly' : 'Normal'">
+                                            </span>
+                                        </td>
+                                    </tr>
+                                </template>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+            </div>
+        </section>
+
+    </main>
+
+    <script>
+    function wardtime() {
+        return {
+            // state
+            file: null,
+            fileName: '',
+            fileLoaded: false,
+            loadError: '',
+            analysisError: '',
+            loading: false,
+            allColumns: [],
+            numericColumns: [],
+            idColumn: '',
+            selectedColumns: [],
+            contamination: 0.05,
+            result: null,
+            showOnlyAnomalies: false,
+            sortColumn: '',
+            sortAsc: true,
+            chartTab: 'score',
+
+            init() {},
+
+            onFileChange(event) {
+                const f = event.target.files[0];
+                if (!f) return;
+                if (!f.name.endsWith('.csv')) {
+                    this.loadError = 'Please upload a CSV file.';
+                    return;
+                }
+                this.file = f;
+                this.fileName = f.name;
+                this.loadError = '';
+                this.result = null;
+                this.allColumns = [];
+                this.numericColumns = [];
+                this.selectedColumns = [];
+
+                const fd = new FormData();
+                fd.append('file', f);
+                fetch('/get_columns', { method: 'POST', body: fd })
+                    .then(r => r.json())
+                    .then(data => {
+                        if (data.error) { this.loadError = data.error; return; }
+                        this.allColumns = data.columns;
+                        this.numericColumns = data.numeric_columns;
+                        this.fileLoaded = true;
+                    })
+                    .catch(() => { this.loadError = 'Failed to read file.'; });
+            },
+
+            detectAnomalies() {
+                if (!this.file) { this.analysisError = 'No file selected.'; return; }
+                if (this.selectedColumns.length === 0) { this.analysisError = 'Select at least one metric.'; return; }
+                this.loading = true;
+                this.analysisError = '';
+
+                const fd = new FormData();
+                fd.append('file', this.file);
+                fd.append('columns', JSON.stringify(this.selectedColumns));
+                fd.append('contamination', this.contamination);
+                fd.append('id_column', this.idColumn);
+
+                fetch('/upload', { method: 'POST', body: fd })
+                    .then(r => r.json())
+                    .then(data => {
+                        this.loading = false;
+                        if (data.error) { this.analysisError = data.error; return; }
+                        this.result = data;
+                        this.chartTab = 'score';
+                        this.$nextTick(() => this.renderScoreChart());
+                    })
+                    .catch(e => {
+                        this.loading = false;
+                        this.analysisError = 'Analysis failed: ' + (e.message || 'unknown error');
+                    });
+            },
+
+            get displayColumns() {
+                if (!this.result) return [];
+                return this.result.records.length > 0
+                    ? Object.keys(this.result.records[0]).filter(k => !k.startsWith('_'))
+                    : [];
+            },
+
+            get filteredRecords() {
+                if (!this.result) return [];
+                let rows = this.result.records;
+                if (this.showOnlyAnomalies) rows = rows.filter(r => r._anomaly === -1);
+                if (this.sortColumn) {
+                    rows = [...rows].sort((a, b) => {
+                        const av = a[this.sortColumn], bv = b[this.sortColumn];
+                        return this.sortAsc ? (av > bv ? 1 : -1) : (av < bv ? 1 : -1);
+                    });
+                }
+                return rows;
+            },
+
+            get healthClass() {
+                if (!this.result) return '';
+                return this.result.anomaly_percentage > 20 ? 'status-critical'
+                     : this.result.anomaly_percentage > 10 ? 'status-warning'
+                     : 'status-healthy';
+            },
+
+            get healthLabel() {
+                if (!this.result) return '';
+                return this.result.anomaly_percentage > 20 ? 'Critical'
+                     : this.result.anomaly_percentage > 10 ? 'Warning'
+                     : 'Healthy';
+            },
+
+            formatCell(v) {
+                if (v === null || v === undefined) return '—';
+                if (typeof v === 'number') return Number.isInteger(v) ? v : v.toFixed(4);
+                return v;
+            },
+
+            sortBy(col) {
+                if (this.sortColumn === col) this.sortAsc = !this.sortAsc;
+                else { this.sortColumn = col; this.sortAsc = true; }
+            },
+
+            renderScoreChart() {
+                if (!this.result) return;
+                const records = this.result.records;
+                const normal  = records.filter(r => r._anomaly !== -1);
+                const anomaly = records.filter(r => r._anomaly === -1);
+                const idCol   = this.result.id_column;
+
+                const traces = [
+                    {
+                        x: normal.map((_, i) => i),
+                        y: normal.map(r => r._score),
+                        name: 'Normal',
+                        mode: 'markers',
+                        type: 'scatter',
+                        marker: { color: '#2196F3', size: 7, opacity: 0.7 },
+                        text: normal.map(r => idCol ? r[idCol] : ''),
                     },
-        
-                    // Handle anomaly detection
-                    detectAnomalies() {
-                        if (this.selectedColumns.length === 0) {
-                            alert('Please select at least one column for anomaly detection.');
-                            return;
-                        }
-        
-                        if (this.contamination <= 0 || this.contamination > 1) {
-                            alert('Please enter a valid contamination value between 0 and 1.');
-                            return;
-                        }
-        
-                        const formData = new FormData();
-                        formData.append('file', this.$refs.file.files[0]); 
-                        formData.append('columns', JSON.stringify(this.selectedColumns)); 
-                        formData.append('contamination', this.contamination); 
-                       
-                        fetch('/upload', {
-                            method: 'POST',
-                            body: formData,
-                        })
-                        .then(response => response.json())
-                        .then(data => {
-                            this.result = data;
-                        })
-                        .catch(error => {
-                            alert('Error detecting anomalies: ' + (error.message || 'Unknown error'));
-                        });
-                    },
-        
-                    // Render plot data
-                    renderPlotData() {
-                        const plotDiv = document.getElementById('plot');
-                        if (plotDiv) {
-                            plotDiv.innerHTML = `<img src="data:image/png;base64,${this.plotData}" alt="Anomaly Plot">`;
-                        }
-                    },
-        
-                    // Render plot for anomalies
-                    renderPlot() {
-                        if (!this.xAxis) {
-                            alert('Please select a column for the X-axis.');
-                            return;
-                        }
-        
-                        const formData = new FormData();
-                        formData.append('x_axis', this.xAxis);  // Send the column name for X-axis
-                        formData.append('anomalies', JSON.stringify(this.result?.anomalies || []));
-        
-                        // Get the file input element and append the file to the form data
-                        const fileInput = document.getElementById('fileInput');
-                        if (fileInput && fileInput.files.length > 0) {
-                            formData.append('file', fileInput.files[0]);  // Append the file to the form data
-                        } else {
-                            console.error('File input element not found or no file selected');
-                            alert('Please select a file to upload.');
-                            return;
-                        }
-        
-                        fetch('/plot', {
-                            method: 'POST',
-                            body: formData,
-                        })
-                        .then(response => response.json())
-                        .then(data => {
-                            if (data.image) {
-                                // Assuming 'image' is base64-encoded image data
-                                this.plotData = data.image.split(',')[1]; // Extract base64 part
-                            } else {
-                                console.error("Plot data not found in response");
-                            }
-                        })
-                        .catch(error => {
-                            console.error('Error retrieving plot data:', error);
-                            alert('Error retrieving plot data: ' + (error.message || 'Unknown error'));
-                        });
+                    {
+                        x: anomaly.map((_, i) => normal.length + i),
+                        y: anomaly.map(r => r._score),
+                        name: 'Anomaly',
+                        mode: 'markers',
+                        type: 'scatter',
+                        marker: { color: '#E53935', size: 9, symbol: 'x' },
+                        text: anomaly.map(r => idCol ? r[idCol] : ''),
                     }
-                };
-            }
-        </script>
-        
-    </div>
+                ];
+
+                Plotly.newPlot('chart-area', traces, {
+                    margin: { t: 10, r: 20, b: 40, l: 50 },
+                    xaxis: { title: 'Record index' },
+                    yaxis: { title: 'Anomaly score (higher = more normal)' },
+                    legend: { orientation: 'h', y: -0.15 },
+                    paper_bgcolor: 'transparent',
+                    plot_bgcolor: '#f8faff',
+                }, { responsive: true, displayModeBar: false });
+            },
+
+            renderScatterChart() {
+                if (!this.result || this.result.columns.length < 2) return;
+                const records = this.result.records;
+                const c0 = this.result.columns[0];
+                const c1 = this.result.columns[1];
+                const idCol = this.result.id_column;
+
+                const normal  = records.filter(r => r._anomaly !== -1);
+                const anomaly = records.filter(r => r._anomaly === -1);
+
+                const traces = [
+                    {
+                        x: normal.map(r => r[c0]),
+                        y: normal.map(r => r[c1]),
+                        name: 'Normal',
+                        mode: 'markers',
+                        type: 'scatter',
+                        marker: { color: '#2196F3', size: 8, opacity: 0.7 },
+                        text: normal.map(r => idCol ? r[idCol] : ''),
+                    },
+                    {
+                        x: anomaly.map(r => r[c0]),
+                        y: anomaly.map(r => r[c1]),
+                        name: 'Anomaly',
+                        mode: 'markers',
+                        type: 'scatter',
+                        marker: { color: '#E53935', size: 10, symbol: 'x' },
+                        text: anomaly.map(r => idCol ? r[idCol] : ''),
+                    }
+                ];
+
+                Plotly.newPlot('chart-area', traces, {
+                    margin: { t: 10, r: 20, b: 50, l: 55 },
+                    xaxis: { title: c0 },
+                    yaxis: { title: c1 },
+                    legend: { orientation: 'h', y: -0.2 },
+                    paper_bgcolor: 'transparent',
+                    plot_bgcolor: '#f8faff',
+                }, { responsive: true, displayModeBar: false });
+            },
+
+            renderBarChart() {
+                if (!this.result) return;
+                const records = this.result.records;
+                const idCol   = this.result.id_column;
+                const labels  = idCol
+                    ? records.map(r => r[idCol])
+                    : records.map((_, i) => `#${i + 1}`);
+                const scores  = records.map(r => r._score);
+                const colors  = records.map(r => r._anomaly === -1 ? '#E53935' : '#2196F3');
+
+                Plotly.newPlot('chart-area', [{
+                    x: labels,
+                    y: scores,
+                    type: 'bar',
+                    marker: { color: colors },
+                    name: 'Anomaly Score',
+                }], {
+                    margin: { t: 10, r: 20, b: 80, l: 55 },
+                    xaxis: { title: idCol || 'Record', tickangle: -40 },
+                    yaxis: { title: 'Score' },
+                    paper_bgcolor: 'transparent',
+                    plot_bgcolor: '#f8faff',
+                }, { responsive: true, displayModeBar: false });
+            },
+        };
+    }
+    </script>
+
 </body>
 </html>
